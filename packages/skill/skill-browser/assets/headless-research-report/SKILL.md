@@ -1,9 +1,11 @@
 ---
 name: headless-research-report
-description: "Use when the user wants a professional research report on a topic built from browser-based web research (e.g. \"make a report on this week's crypto news\") without using their own Chrome or the mcp-chrome bridge. Runs the full pipeline on the built-in managed headless browser (browser_* tools): scope → topic analysis (coverage map) → segmented search → deep article fetch → synthesis → report. Writes a dated markdown report to the workspace root."
+description: "Default method for browser-based research reports — use when the user wants a professional research report on a topic built from browser-based web research (e.g. \"make a report on this week's crypto news\"). Runs the full pipeline on the built-in managed headless browser (browser_* tools; no MCP bridge or user browser): scope → topic analysis (coverage map) → segmented search → deep article fetch → synthesis → report. Writes a dated markdown report to the workspace root."
 ---
 
 # Headless Research Report
+
+**This is the default method for browser-based research reports** (the own-Chrome variant is `browser-research-report`, which needs the mcp-chrome bridge).
 
 Build a professional research report on a topic using the built-in managed headless browser (the `browser_*` tools). Unlike `headless-web-search` — which stops at a manifest of resolved sources — this skill **reads the actual articles and writes a synthesized report**. A report made only from search snippets is a failed report. No MCP bridge and no user browser are involved: the engines see an anonymous plain-Chrome browser, so results are not personalized.
 
@@ -11,7 +13,7 @@ Build a professional research report on a topic using the built-in managed headl
 
 - The `browser_*` tools must be available (same list as `headless-web-search`). If they are not, do not start the pipeline: the deep article fetch that makes this a real report requires the browser, and a snippet-only report is a failed report by this skill's own standard. Report that the research report cannot be produced.
 - The search stage delegates to the `headless-web-search` skill (DuckDuckGo two pages per query with Brave/Bing fallbacks, wall detection). Load it before searching. Its manifest already carries each item's clean `url`, captured `fullText`, and `published` date — feed Stage 2 selection and Stage 3 fetch from the manifest instead of re-resolving or re-navigating what was already captured. Use `headless-multi-engine-search` instead when the user asks for cross-engine coverage or the topic is contested.
-- If a `browser_act` call is denied by the approval gate, the pipeline can still run: click-resolution is only needed for Bing rows — DuckDuckGo and Brave items already carry the clean URL, and manifest items are already in hand. Note the limitation in the methodology. Never retry a denied call.
+- If a `browser_act` call is denied by the approval gate, the pipeline can still run: click-resolution is only needed for Brave rows — DuckDuckGo and Bing items already carry their decoded URL, and manifest items are already in hand. Note the limitation in the methodology. Never retry a denied call.
 
 ## Pipeline
 
@@ -45,7 +47,7 @@ Worked example — "crypto": segments = BTC, ETH, DeFi, stablecoins, altcoins, r
 
 Per selected article, all on the one managed page:
 
-1. Reach the article: use the search manifest's `fullText` when present; otherwise `browser_navigate` to the resolved URL (DuckDuckGo decoded `uddg` or the Brave row's direct URL), or — for Bing rows only — `browser_act` click at the result's row `index` (per `headless-web-search` Step 3) then note the landed `url`.
+1. Reach the article: use the search manifest's `fullText` when present; otherwise `browser_navigate` to the resolved URL (DuckDuckGo decoded `uddg`, Bing decoded `u=a1`), or — for Brave rows only — `browser_act` click at the result's row `index` (per `headless-web-search` Step 3) then note the landed `url`.
 2. Extract the full text with `browser_extract` (no selector, `maxChars: 20000`): the rendered page's text.
 3. Pull out: key facts, figures, attributed quotes, dates.
 4. **Repair span gaps**: numbers and prices often live in styled spans that generic text extraction garbles (symptom: "traded nearon Sept. 4"). Re-read the suspect region with a targeted `browser_extract` `selector` (e.g. `article`, `article p`, the figure's container) before using it.
@@ -88,7 +90,7 @@ Output: `<topic-slug>-<YYYY-MM-DD>.md` in the workspace root. Then `browser_clos
 | Symptom | Action |
 |---|---|
 | No `browser_*` tools in catalog | Do not start; report the report cannot be produced |
-| DuckDuckGo 403 (`headless-web-search` Step 1) | Engine blocked — Brave/Bing per its fallback chain; record it for the methodology; never retry a blocked engine |
+| DuckDuckGo 202/403 or challenge page (`headless-web-search` Step 1) | That DDG tier blocked — the other tier, then Brave/Bing per its fallback chain; record which tier/engine answered for the methodology; never retry a blocked tier |
 | Bing rows with empty fields / Brave bot-challenge page | That engine unavailable; use whichever engine answers; if none, stop and report |
 | Landed URL redirects to an unrelated domain with an unrelated title (full-page ad take-over) | The site is unreachable through this browser: skip, note `"ad hijack"`; the story's stat/claim may NOT be used from search-snippet memory — try one legitimate secondary source or record the gap |
 | Landed status is non-200 (e.g. 204) yet the body holds the article | Trust the body; record the landed status in the source note |

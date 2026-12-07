@@ -242,8 +242,10 @@
       disabled: true
 
     # The browser skills ship enabled (unlike the badge): every deployment
-    # knows the capability, and each body degrades to `web_search` or reports
-    # unavailability while the bridge below is down.
+    # knows the capability. The headless family is the default browser method
+    # and runs on the built-in browser tools below regardless of the bridge;
+    # the mcp-chrome family needs the bridge, and its bodies route to the
+    # headless family or degrade to `web_search` while it is down.
     - id: skill-browser
       name: '@deepseek-ai/dsh-skill-browser'
 

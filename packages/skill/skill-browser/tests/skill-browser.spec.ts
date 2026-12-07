@@ -51,6 +51,33 @@ describe('dsh-skill-browser', () => {
     expect(await ctx.skills.list()).toEqual([])
   })
 
+  it('routes browser search and browsing to the headless family by default', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SkillRegistry)
+    const fiber = await ctx.plugin(SkillBrowser)
+    try {
+      const listed = await ctx.skills.list()
+      const description = (name: string): string => {
+        const skill = listed.find(candidate => candidate.name === name)
+        expect(skill, `skill ${name} is in the catalog`).toBeDefined()
+        return (skill as { description: string }).description
+      }
+      // The headless family claims the task space: the built-in managed
+      // browser needs no bridge, so it is the default browser method.
+      for (const name of ['headless-web-search', 'headless-multi-engine-search', 'headless-research-report']) {
+        expect(description(name)).toMatch(/^Default method for /)
+      }
+      // The mcp-chrome family defers to its headless counterpart and admits
+      // the task only when the user explicitly needs their own Chrome.
+      for (const name of ['web-search-chrome', 'web-search-chrome-url', 'web-search-multi-engine', 'browser-research-report']) {
+        expect(description(name)).toMatch(/^Use only when /)
+        expect(description(name)).toMatch(/headless-(web-search|multi-engine-search|research-report)/)
+      }
+    } finally {
+      await fiber.dispose()
+    }
+  })
+
   it('keeps every catalog description in sync with its asset frontmatter', async () => {
     const ctx = new Context()
     await ctx.plugin(SkillRegistry)

@@ -1,9 +1,11 @@
 ---
 name: browser-research-report
-description: "Use when the user wants a professional research report on a topic built from browser-based web research (e.g. \"make a report on this week's crypto news\"). Runs the full pipeline: scope → topic analysis (coverage map) → segmented search → deep article fetch → synthesis → report. Writes a dated markdown report to the workspace root."
+description: "Use only when the user explicitly asks for their own Chrome or needs personalized logged-in results — the default is headless-research-report; this needs the mcp-chrome bridge. Runs the full report pipeline on the user's real Chrome via the mcp__chrome__* tools: scope → topic analysis (coverage map) → segmented search → deep article fetch → synthesis → report. Writes a dated markdown report to the workspace root. A report made only from search snippets is a failed report."
 ---
 
 # Browser Research Report
+
+**This is the own-Chrome variant of research reports**: use it only when the user explicitly asks for their own Chrome or needs personalized logged-in results — the default is `headless-research-report` (built-in managed headless browser, no bridge needed).
 
 Build a professional research report on a topic using the user's real Chrome browser (via the `mcp__chrome__*` tools). Unlike `web-search-chrome` — which returns a list of sources — this skill **reads the actual articles and writes a synthesized report**. A report made only from search snippets is a failed report.
 
@@ -15,7 +17,7 @@ Build a professional research report on a topic using the user's real Chrome bro
 
 ## If the chrome tools are unavailable
 
-If no `mcp__chrome__*` tool exists in this session's tool catalog (the mcp-chrome bridge was not running when the session started): if the managed `browser_*` tools are in the catalog, run the `headless-research-report` skill instead — the same pipeline on the anonymous headless browser. Otherwise do not start the pipeline: the deep article fetch that makes this a real report requires a browser, and a snippet-only report is a failed report by this skill's own standard. Report that the research report cannot be produced because the mcp-chrome bridge is not running. Do not begin searching or write a degraded report.
+If no `mcp__chrome__*` tool exists in this session's tool catalog (the mcp-chrome bridge was not running when the session started): if the managed `browser_*` tools are in the catalog, run the `headless-research-report` skill instead — it is the default research-report method, running the same pipeline on the anonymous headless browser. Otherwise do not start the pipeline: the deep article fetch that makes this a real report requires a browser, and a snippet-only report is a failed report by this skill's own standard. Report that the research report cannot be produced because the mcp-chrome bridge is not running. Do not begin searching or write a degraded report.
 
 ## Pipeline
 

@@ -1,9 +1,11 @@
 ---
 name: web-search-multi-engine
-description: Use when a search task needs broader or less biased coverage than a single engine — e.g. "search with multiple engines", "cross-check these results", or when one engine is blocked or its ranking is suspect. Runs the same query through Google, Bing, and DuckDuckGo in the user's real Chrome (mcp__chrome__*), merges the three lists with cross-engine dedup and corroboration (each item records which engines returned it), resolves a chosen set into clean real URLs with captured full text, and emits a web-search-chrome-url-compatible JSON manifest plus an engines field per item.
+description: "Use only when the user explicitly asks for their own Chrome — the default is headless-multi-engine-search; this needs the mcp-chrome bridge. Runs the same query through Google, Bing, and DuckDuckGo in the user's real Chrome (mcp__chrome__*), merges the three lists with cross-engine dedup and corroboration (each item records which engines returned it), resolves a chosen set into clean real URLs with captured full text, and emits a web-search-chrome-url-compatible JSON manifest plus an engines field per item."
 ---
 
 # Multi-Engine Web Search → Corroborated URL Manifest
+
+**This is the own-Chrome variant of multi-engine search**: use it only when the user explicitly asks for their own Chrome — the default is `headless-multi-engine-search` (built-in managed headless browser, no bridge needed), which emits the same manifest contract.
 
 Run the **same query through 3 search engines** (Google, Bing, DuckDuckGo) in the user's real Chrome (via `mcp__chrome__*`), merge the three result lists with **cross-engine dedup and corroboration**, resolve a **chosen set** into **clean, real URLs** with captured full text, and emit a **structured JSON manifest** in the `web-search-chrome-url` shape plus an `engines` field per item.
 
@@ -23,7 +25,7 @@ DuckDuckGo's HTML endpoint is the deliberate third engine: no JS rendering, no a
 
 ## If the chrome tools are unavailable
 
-If no `mcp__chrome__*` tool exists in this session's tool catalog (the mcp-chrome bridge was not running when the session started): if the managed `browser_*` tools are in the catalog, use the `headless-multi-engine-search` skill instead — same merge and manifest contract on the anonymous headless browser. Otherwise this skill cannot run: cross-engine corroboration and URL/full-text resolution require a browser, which the built-in `web_search` tool does not provide. Report that the capability is unavailable because the mcp-chrome bridge is not running, and offer `web_search` as a degraded alternative (single engine, snippets only). Do not retry chrome calls or loop.
+If no `mcp__chrome__*` tool exists in this session's tool catalog (the mcp-chrome bridge was not running when the session started): if the managed `browser_*` tools are in the catalog, use the `headless-multi-engine-search` skill instead — it is the default multi-engine method, with the same merge and manifest contract on the anonymous headless browser. Otherwise this skill cannot run: cross-engine corroboration and URL/full-text resolution require a browser, which the built-in `web_search` tool does not provide. Report that the capability is unavailable because the mcp-chrome bridge is not running, and offer `web_search` as a degraded alternative (single engine, snippets only). Do not retry chrome calls or loop.
 
 ## Rules
 

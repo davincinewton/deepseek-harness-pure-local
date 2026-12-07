@@ -1,11 +1,13 @@
 ---
 name: web-search-chrome
-description: Use when the web_search tool fails (e.g. anti-bot detection errors) or when the user asks to search the web through the browser. Drives the mcp__chrome__* tools to run a Google search in the user's real Chrome and returns structured sources (title, source, date, snippet, URL).
+description: "Use only when the user explicitly asks to search through their own Chrome or needs results personalized by their logged-in Google account — the default browser search method is headless-web-search (built-in managed headless browser, no bridge needed). Drives the mcp__chrome__* tools to run a Google search in the user's real Chrome and returns structured sources (title, source, date, snippet, URL)."
 ---
 
 # Web Search via Chrome
 
-Search the web through the user's real Chrome browser (via the `mcp__chrome__*` MCP tools) and return structured results in the same shape `web_search` produces. Use this when `web_search` fails or when the user explicitly wants a browser-based search.
+**This is the own-Chrome variant of browser search**: use it only when the user explicitly asks to search through their own Chrome or needs results personalized by their logged-in Google account. The default browser search method is the `headless-web-search` skill (built-in managed headless browser, no bridge needed).
+
+Search the web through the user's real Chrome browser (via the `mcp__chrome__*` MCP tools) and return structured results in the same shape `web_search` produces.
 
 ## Preconditions
 
@@ -14,7 +16,7 @@ Search the web through the user's real Chrome browser (via the `mcp__chrome__*` 
 
 ## If the chrome tools are unavailable
 
-If no `mcp__chrome__*` tool exists in this session's tool catalog (the mcp-chrome bridge was not running when the session started), do not attempt chrome-tool search: if the managed `browser_*` tools are in the catalog, use the `headless-web-search` skill instead (anonymous headless browser, no bridge needed); otherwise run the built-in `web_search` tool — it returns the same result shape (title, source, date, snippet, URL) — and note that bridge-based search is unavailable. Do not retry chrome calls or loop.
+If no `mcp__chrome__*` tool exists in this session's tool catalog (the mcp-chrome bridge was not running when the session started), do not attempt chrome-tool search: if the managed `browser_*` tools are in the catalog, use the `headless-web-search` skill instead — it is the default browser search method (anonymous headless browser, no bridge needed); otherwise run the built-in `web_search` tool — it returns the same result shape (title, source, date, snippet, URL) — and note that bridge-based search is unavailable. Do not retry chrome calls or loop.
 
 ## Rules
 

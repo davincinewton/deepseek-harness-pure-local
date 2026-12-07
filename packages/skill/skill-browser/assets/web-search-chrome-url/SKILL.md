@@ -1,9 +1,11 @@
 ---
 name: web-search-chrome-url
-description: Use when search results must be handed off to a downstream deep-fetch workflow that runs in a SEPARATE session (or after the search tab is closed) — e.g. a fetch pipeline that navigates directly to article URLs. Unlike web-search-chrome (which presents a markdown source list and resolves only the top 1–3 on demand), this resolves a chosen set of results into clean real URLs AND captures each page's full text (since it is already on the page), emitting a structured JSON manifest of {title, source, date, snippet, url, fullText, published, type}.
+description: "Use only when the user explicitly asks for their own Chrome — the default is headless-web-search; this needs the mcp-chrome bridge. Use when search results must be handed off to a downstream deep-fetch workflow that runs in a SEPARATE session (or after the search tab is closed) — e.g. a fetch pipeline that navigates directly to article URLs. Unlike web-search-chrome (which presents a markdown source list and resolves only the top 1–3 on demand), this resolves a chosen set of results into clean real URLs AND captures each page's full text (since it is already on the page), emitting a structured JSON manifest of {title, source, date, snippet, url, fullText, published, type}."
 ---
 
 # Web Search → Resolved URL Manifest (cross-session handoff)
+
+**This is the own-Chrome variant of the manifest handoff**: use it only when the user explicitly asks for their own Chrome — the default is `headless-web-search` (built-in managed headless browser, no bridge needed), which emits the same manifest contract.
 
 Search the web through the user's real Chrome (via `mcp__chrome__*`), then resolve a **chosen set** of results into **clean, real URLs** and emit a **structured JSON manifest** that a downstream fetch workflow can consume **without the search tab and without opaque redirect tokens**.
 
