@@ -120,6 +120,16 @@ const COLD_SUMMARY_BATCH_SIZE = 16
 /** Default maximum artifact size eligible for one cold blankness read. */
 export const DEFAULT_COLD_BLANK_PROBE_MAX_BYTES = 1024
 
+/**
+ * Upper bound for one disposal wait inside `session.delete`. A loop wedged on
+ * a non-cancellable await would otherwise keep the delete RPC pending past the
+ * client's 30-second unary deadline and freeze its confirmation dialog. On
+ * expiry the loop is interrupted via `agent.cancel` and a second bounded wait
+ * is allowed before the delete fails loud. The client unary deadline is a
+ * protocol constant, so this bound stays fixed.
+ */
+const DEFAULT_DISPOSE_SETTLE_MS = 10_000
+
 /** Conversation message event types (the pagination counting unit). */
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 
@@ -601,6 +611,37 @@ function directoryError(error: unknown): RpcError {
   return { code: 'internal', message: error instanceof Error ? error.message : String(error), details: {} }
 }
 
+/** Outcome of racing an operation against a settle bound. */
+type SettleOutcome =
+  | { kind: 'settled' }
+  | { kind: 'rejected'; error: unknown }
+  | { kind: 'timeout' }
+
+/**
+ * Resolve with the operation's outcome once it settles, or with `timeout` when
+ * it stays pending past `ms`. The operation keeps its own handlers attached
+ * through the race, so a late settle or rejection after a timeout never
+ * surfaces as an unhandled rejection.
+ * @param task - the operation to bound.
+ * @param ms - settle bound in milliseconds.
+ * @returns the first outcome to arrive: settle, rejection, or timeout.
+ */
+async function settleWithin(task: Promise<void>, ms: number): Promise<SettleOutcome> {
+  const guarded = task.then(
+    (): SettleOutcome => ({ kind: 'settled' }),
+    (error: unknown): SettleOutcome => ({ kind: 'rejected', error }),
+  )
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const bound = new Promise<SettleOutcome>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: 'timeout' }), ms)
+  })
+  try {
+    return await Promise.race([guarded, bound])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /** Resolved Agent model and project-directory defaults consumed by the API implementation. */
 export interface ApiProxyDefaults {
   /**
@@ -628,6 +669,8 @@ export interface ApiProxyDefaults {
   sessionExportCompressionLevel?: SessionLogCompressionLevel
   /** Maximum artifact size eligible for one cold blankness read. */
   coldBlankProbeMaxBytes?: number
+  /** Disposal-wait bound in ms for `session.delete`; see {@link DEFAULT_DISPOSE_SETTLE_MS}. */
+  disposeSettleMs?: number
   /**
    * Whether handing a path to the native opener can work at all — the
    * `hasDocument` capability the preset roster reports, and the switch
@@ -1080,6 +1123,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     ?? DEFAULT_SESSION_LOG_COMPRESSION_LEVEL
   const coldBlankProbeMaxBytes = defaults.coldBlankProbeMaxBytes
     ?? DEFAULT_COLD_BLANK_PROBE_MAX_BYTES
+  const disposeSettleMs = defaults.disposeSettleMs ?? DEFAULT_DISPOSE_SETTLE_MS
   /** The seed model each create/resume declares; re-read so it never goes stale. */
   const agentOptions = (): AgentOptions => {
     const { provider, model } = defaults.defaultModelSelection()
@@ -1726,8 +1770,11 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
    * — an unknown identity is `session-not-found`, and a subagent-owned
    * identity is reserved to the parent's activation lifecycle, the same fence
    * rename/fork/prompt apply. Teardown and storage failures propagate to the
-   * carrier. The client learns of the removal through the existing
-   * `host/session-removed` frame emitted by the paired `session/disposed`.
+   * carrier. A disposal that stays pending past {@link DEFAULT_DISPOSE_SETTLE_MS}
+   * is interrupted once via `agent.cancel` and then fails loud with the agent
+   * still attached, so a wedged loop can never keep this RPC pending past the
+   * client's unary deadline. The client learns of the removal through the
+   * existing `host/session-removed` frame emitted by the paired `session/disposed`.
    * @param sessionId - the session to delete.
    * @returns the business rejection, or `undefined` when the session is gone.
    */
@@ -1759,8 +1806,24 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       sessionHandles.delete(sessionId)
       // Dispose stops the loop, awaits its exit, unregisters the agent, and
       // removes the session from the store — the retirement drain that follows
-      // `session/disposed` is waited out inside persistence.delete.
-      await handle.dispose()
+      // `session/disposed` is waited out inside persistence.delete. A wedged
+      // loop must not keep this RPC pending past the client's unary deadline:
+      // bound each wait, interrupt the loop once, then fail loud so the session
+      // survives for a later delete instead of hanging the request.
+      const disposal = handle.dispose()
+      let outcome = await settleWithin(disposal, disposeSettleMs)
+      if (outcome.kind === 'timeout') {
+        handle.agent.cancel({ kind: 'user' }, { keepInbox: true })
+        outcome = await settleWithin(disposal, disposeSettleMs)
+      }
+      if (outcome.kind === 'rejected') throw outcome.error
+      if (outcome.kind === 'timeout') {
+        return {
+          code: 'internal',
+          message: `cannot delete session "${sessionId}": agent disposal did not settle within ${String(disposeSettleMs)}ms after cancellation; the agent stays attached`,
+          details: {},
+        }
+      }
     } else if (ctx.sessions.get(sessionId) !== undefined || ctx.agents.get(sessionId) !== undefined) {
       // A live identity this proxy did not create cannot be torn down safely
       // from here: fail loud rather than delete under another owner.

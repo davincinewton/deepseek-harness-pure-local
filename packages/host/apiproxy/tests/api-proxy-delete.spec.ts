@@ -93,8 +93,14 @@ function headerFor(id: SessionId, cwd: string, extra: Partial<SessionHeader> = {
   }
 }
 
+/** Disposal behavior knob: never settles, settles once the owner cancels, or rejects. */
+type HangDisposal = 'never' | 'after-cancel' | 'reject'
+
 /** Compose the API over real Session, Agent, Storage, Domain, and Workspace services. */
-async function harness(root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-')))) {
+async function harness(
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-'))),
+  opts: { disposeSettleMs?: number; hangDisposal?: HangDisposal } = {},
+) {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
   await ctx.plugin(AgentRegistry)
@@ -123,6 +129,17 @@ async function harness(root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds
         agent = stubAgent(session)
         inner.agents.register(agent)
       }, { inject: ['sessions', 'agents'] }))
+      if (opts.hangDisposal === 'never') {
+        return { agent, dispose: () => new Promise<void>(() => {}) }
+      }
+      if (opts.hangDisposal === 'after-cancel') {
+        let unhang: (() => void) | undefined
+        agent.cancel = () => { unhang?.() }
+        return { agent, dispose: () => new Promise<void>((resolve) => { unhang = resolve }) }
+      }
+      if (opts.hangDisposal === 'reject') {
+        return { agent, dispose: () => Promise.reject(new Error('drain failed')) }
+      }
       return {
         agent,
         dispose: () => fiber.dispose(),
@@ -136,6 +153,7 @@ async function harness(root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ds
   const api = createApiProxy(ctx, {
     defaultModelSelection: () => ({ provider: 'test', model: 'test-model' }),
     cwd: root,
+    ...(opts.disposeSettleMs === undefined ? {} : { disposeSettleMs: opts.disposeSettleMs }),
   })
   return { api, ctx, persistence, root }
 }
@@ -260,6 +278,49 @@ describe('session.delete', () => {
       expect(response.result.error.message).toContain('no session-persistence backend')
     }
     await ctx.fiber.dispose()
+  })
+
+  it('bounds a wedged disposal: cancel interrupts, the second bound expires, the session survives', async () => {
+    const { api, ctx, persistence, root } = await harness(undefined, { disposeSettleMs: 50, hangDisposal: 'never' })
+    const cwd = join(root, 'wedged')
+    mkdirSync(cwd)
+    const sessionId = SessionId('session-delete-wedged')
+    expectOk(await api.sessions.create(request({ cwd, sessionId })))
+    persistence.entries.set(sessionId, headerFor(sessionId, cwd))
+
+    const response = await api.sessions.delete(request({ sessionId }))
+    expect(response.result.ok).toBe(false)
+    if (!response.result.ok) {
+      expect(response.result.error.code).toBe('internal')
+      expect(response.result.error.message).toContain('disposal did not settle')
+    }
+    expect(persistence.deleteCalls).toEqual([])
+    expect(ctx.agents.get(sessionId)).toBeDefined()
+    expect(ctx.sessions.get(sessionId)).toBeDefined()
+  })
+
+  it('completes the delete when disposal settles after the cancel interruption', async () => {
+    const { api, persistence, root } = await harness(undefined, { disposeSettleMs: 50, hangDisposal: 'after-cancel' })
+    const cwd = join(root, 'unwedged')
+    mkdirSync(cwd)
+    const sessionId = SessionId('session-delete-after-cancel')
+    expectOk(await api.sessions.create(request({ cwd, sessionId })))
+    persistence.entries.set(sessionId, headerFor(sessionId, cwd))
+
+    expect(expectOk(await api.sessions.delete(request({ sessionId })))).toEqual({ deleted: true })
+    expect(persistence.deleteCalls).toEqual([sessionId])
+  })
+
+  it('propagates a disposal rejection to the carrier', async () => {
+    const { api, persistence, root } = await harness(undefined, { hangDisposal: 'reject' })
+    const cwd = join(root, 'rejecting')
+    mkdirSync(cwd)
+    const sessionId = SessionId('session-delete-reject')
+    expectOk(await api.sessions.create(request({ cwd, sessionId })))
+    persistence.entries.set(sessionId, headerFor(sessionId, cwd))
+
+    await expect(api.sessions.delete(request({ sessionId }))).rejects.toThrow('drain failed')
+    expect(persistence.deleteCalls).toEqual([])
   })
 
   it('releases the archive slot and workspace membership of a deleted session', async () => {
