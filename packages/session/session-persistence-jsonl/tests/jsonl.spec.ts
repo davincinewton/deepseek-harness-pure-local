@@ -287,6 +287,18 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect((await ctx.sessionPersistence.list()).map(h => h.id)).toContain(m.id)
   })
 
+  it('delete removes the physical log file and is a no-op for an absent identity', async () => {
+    const m = meta('deleted-file', '/work')
+    await ctx.sessionPersistence.create(m)
+    await ctx.sessionPersistence.append(m.id, oneTurnLog())
+    expect((await stat(rawLogPath(root, '/work', m.id))).isFile()).toBe(true)
+
+    await ctx.sessionPersistence.delete(m.id)
+    await expect(stat(rawLogPath(root, '/work', m.id))).rejects.toThrow()
+    expect((await ctx.sessionPersistence.list()).map(h => h.id)).not.toContain(m.id)
+    await expect(ctx.sessionPersistence.delete(m.id)).resolves.toBeUndefined()
+  })
+
   it('readRaw returns the stored artifact text verbatim with its original filename', async () => {
     const m = meta('raw-read', '/work')
     await ctx.sessionPersistence.create(m)

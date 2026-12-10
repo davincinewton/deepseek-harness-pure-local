@@ -193,6 +193,16 @@ export interface PersistenceBackend<TornMarker = unknown> {
   commitRepair(meta: SessionHeader, tornMarker: TornMarker | undefined, closers: readonly SessionEvent[]): Promise<void>
 
   /**
+   * Permanently delete one session's durable artifact. A definite absence is
+   * a no-op, never an error; storage faults propagate as themselves. The
+   * coordinator calls this only inside the per-id serialization chain, after
+   * retirement drains and with no live owner, so no writer can race the
+   * deletion.
+   * @param id - persisted session id to delete.
+   */
+  deleteStored(id: SessionId): Promise<void>
+
+  /**
    * List all stored (materialized) sessions' metadata.
    * @param signal - optional cancellation for backend listing work.
    */
@@ -707,6 +717,39 @@ export class PersistenceCoordinator<TornMarker = unknown> {
     state.materialized = true
     state.cursor += events.length
     this.preparations.invalidate(id)
+  }
+
+  /**
+   * Permanently delete one session's durable log and every piece of this
+   * backend's bookkeeping for its identity. A just-disposed lifecycle may
+   * still be draining its buffered tail — that drain appends through the same
+   * per-id chain, so deletion waits for the retirement first. A live owner
+   * keeps the log: its disposal owns the teardown and this method rejects.
+   * Deleting an identity that was never tracked and has no stored artifact is
+   * a no-op.
+   * @param id - the session to delete.
+   */
+  async delete(id: SessionId): Promise<void> {
+    await this.waitForRetirement(id)
+    await this.serialize(id, async () => {
+      // Re-checked inside the chain slot: a lifecycle published after the
+      // retirement wait would still own its log, and deleting under it would
+      // strand the writer.
+      if (this.hasLiveOwner(id)) {
+        throw new Error(`cannot delete session "${id}" while a live session owns it; dispose the session first`)
+      }
+      this.states.delete(id)
+      this.preparations.invalidate(id)
+      await this.backend.deleteStored(id)
+    })
+  }
+
+  /** Whether one identity currently has a live Session owner (live map or bound state). */
+  private hasLiveOwner(id: SessionId): boolean {
+    for (const session of this.live.keys()) {
+      if (session.id === id) return true
+    }
+    return this.states.get(id)?.owner !== undefined
   }
 
   /**

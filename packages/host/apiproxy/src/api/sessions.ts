@@ -313,6 +313,18 @@ export interface SessionsApi {
   Promise<RpcResponse<{ title: string; seq: number }>>
 
   /**
+   * Permanently deletes one session: a live agent is stopped and removed,
+   * the durable log is deleted, and the workspace registry releases every
+   * reference (archive slot, membership, header index). The client sees the
+   * removal through the existing `host/session-removed` stream frame. An
+   * unknown id fails with `session-not-found`; a session-backed subagent
+   * rejects with the same ownership error the mutating verbs use. Deleting a
+   * running session stops its turn — there is no undo.
+   */
+  delete(request: RpcRequest<{ sessionId: SessionId }>):
+  Promise<RpcResponse<{ deleted: true }>>
+
+  /**
    * Sends a message. content is core's ContentBlock[] verbatim; mode maps 1:1 — queue→send, steer→steer.
    * A prompt whose content is exactly one text block starting with '/' is a slash command: the host
    * executes it through the command registry (mode-agnostic) and it is never sent to the model. A

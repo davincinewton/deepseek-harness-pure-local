@@ -791,6 +791,54 @@ describe('remaining branches', () => {
     })])
   })
 
+  it('deleteSession drops the row at resolution and converges with the host removal frame', async () => {
+    const api = new FakeApiClient()
+    const manager = new SessionManager(api, fakeRemote())
+    manager.handleHostEnvelope({
+      rpcId: 'baseline' as never,
+      payload: { type: 'host/session-added', sessionId: S1, blank: false },
+    })
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1])
+
+    const result = await manager.deleteSession(S1)
+    expect(result).toMatchObject({ ok: true, value: { deleted: true } })
+    expect(api.calls).toContainEqual({ method: 'session.delete', payload: { sessionId: S1 } })
+    // The local echo drops the row without waiting for the Host frame.
+    expect(manager.getListSnapshot().items).toEqual([])
+
+    // The Host's removal frame converges idempotently.
+    manager.handleHostEnvelope({
+      rpcId: 'removed' as never,
+      payload: { type: 'host/session-removed', sessionId: S1 },
+    })
+    expect(manager.getListSnapshot().items).toEqual([])
+  })
+
+  it('deleteSession surfaces a business rejection without touching the list', async () => {
+    const api = new FakeApiClient()
+    api.onDelete = () => Promise.resolve(err({
+      code: 'session-not-found',
+      message: 'gone',
+      details: { sessionId: S1 },
+    } as never))
+    const manager = new SessionManager(api, fakeRemote())
+    manager.handleHostEnvelope({
+      rpcId: 'baseline' as never,
+      payload: { type: 'host/session-added', sessionId: S1, blank: false },
+    })
+    const result = await manager.deleteSession(S1)
+    expect(result).toMatchObject({ ok: false, error: { code: 'session-not-found' } })
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1])
+  })
+
+  it('deleteSession surfaces a transport failure as an error result', async () => {
+    const api = new FakeApiClient()
+    api.onDelete = () => Promise.reject(new Error('response lost'))
+    const manager = new SessionManager(api, fakeRemote())
+    const result = await manager.deleteSession(S1)
+    expect(result).toMatchObject({ ok: false, error: { message: 'response lost' } })
+  })
+
   it('reconciles a preallocated id after an ordinary transport failure', async () => {
     const api = new FakeApiClient()
     api.onCreate = () => Promise.reject(new Error('response lost'))

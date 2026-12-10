@@ -603,6 +603,23 @@ export class SessionManager {
   }
 
   /**
+   * Contract session.delete; on success drop the row from summaries
+   * immediately (the Host's `host/session-removed` frame then converges
+   * idempotently and drives the rest of the removal bookkeeping).
+   * @param sessionId - the session to delete.
+   * @returns the delete result.
+   */
+  async deleteSession(sessionId: SessionId): Promise<RpcResult<{ deleted: true }>> {
+    try {
+      const { result } = await this.api.sessions.delete({ sessionId })
+      if (result.ok) this.recordMutation({ kind: 'remove', sessionId })
+      return result
+    } catch (error) {
+      return transportError(error)
+    }
+  }
+
+  /**
    * Insert-or-enrich a locally synthesized summary: a new id prepends; an
    * existing entry only gains fields it lacks (the session-added frame and the
    * create() echo race — whichever lands second must fill the placeholder's

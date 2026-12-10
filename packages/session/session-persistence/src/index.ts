@@ -143,6 +143,16 @@ export abstract class SessionPersistence extends Service {
   abstract append(id: SessionId, events: readonly SessionEvent[]): Promise<void>
 
   /**
+   * Permanently delete one session's durable log and every backend-side
+   * record for its identity. A just-disposed lifecycle's buffered-tail drain
+   * completes before the deletion; an identity with a live owner rejects —
+   * its disposal owns the teardown. Deleting an identity that was never
+   * tracked and has no stored artifact is a no-op.
+   * @param id - the session to delete.
+   */
+  abstract delete(id: SessionId): Promise<void>
+
+  /**
    * Prepare the exact unpublished Session used by resume. Implementations may
    * reuse object graphs retained by an earlier {@link inspect} after confirming
    * their durable revision is still current; disposal releases an unpublished

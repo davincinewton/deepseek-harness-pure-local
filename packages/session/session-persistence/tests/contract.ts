@@ -428,5 +428,46 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         await dispose()
       }
     })
+
+    it('delete permanently removes a materialized session and frees its identity', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('deleted-session')
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+        expect((await persistence.list()).map(header => header.id)).toContain(m.id)
+
+        await persistence.delete(m.id)
+        expect((await persistence.list()).map(header => header.id)).not.toContain(m.id)
+        expect((await persistence.listSnapshots()).map(snapshot => snapshot.header.id)).not.toContain(m.id)
+
+        // A second delete of the same identity is a definite-absence no-op.
+        await expect(persistence.delete(m.id)).resolves.toBeUndefined()
+        // The freed identity accepts a fresh creation.
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+        expect((await persistence.list()).map(header => header.id)).toContain(m.id)
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('delete of an untracked identity is a no-op, and a lazy creation leaves nothing behind', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        await expect(persistence.delete(SessionId('never-seen'))).resolves.toBeUndefined()
+
+        const m = meta('lazy-then-deleted')
+        await persistence.create(m)
+        await persistence.delete(m.id)
+        expect((await persistence.listSnapshots()).map(snapshot => snapshot.header.id)).not.toContain(m.id)
+        // The lazy intent is gone too: the identity is free for a fresh creation.
+        await persistence.create(m)
+        await persistence.append(m.id, oneTurnLog())
+        expect((await persistence.list()).map(header => header.id)).toContain(m.id)
+      } finally {
+        await dispose()
+      }
+    })
   })
 }

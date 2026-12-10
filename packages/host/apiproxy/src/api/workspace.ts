@@ -66,9 +66,12 @@ export interface WorkspaceApi {
   Promise<RpcResponse<{ workspace: WorkspaceView }>>
 
   /**
-   * Removes one Workspace registration. The directory, every user file, and
-   * every session log remain untouched; those Sessions consequently become
-   * ungrouped. An unknown id fails with `workspace-not-found`.
+   * Removes one Workspace registration AND deletes its sessions: every
+   * session the workspace accounts is permanently deleted first (its live
+   * agent stopped, its log deleted), then the registration. The directory and
+   * every user file remain untouched. Subagent-owned members survive under
+   * their parent's activation lifecycle. An unknown id fails with
+   * `workspace-not-found`.
    */
   delete(request: RpcRequest<{ workspaceId: WorkspaceId }>):
   Promise<RpcResponse<{ deleted: true }>>

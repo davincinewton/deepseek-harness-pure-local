@@ -53,6 +53,7 @@ function scriptedApi(overrides: {
         selected: { provider: r.payload.provider, model: r.payload.model },
       }),
       rename: r => ok(r, { title: 'renamed', seq: 0 }),
+      delete: r => ok(r, { deleted: true as const }),
       fork: r => ok(r, { sessionId: sid('s-fork') }),
       prompt: r => ok(r, { accepted: true as const }),
       attachment: r => ok(r, {
@@ -217,6 +218,21 @@ describe('unary round trip', () => {
     const response = await client(api).sessions.fork({ sessionId: sid('s-parent'), atSeq: 7 })
     expect(seen?.payload).toEqual({ sessionId: 's-parent', atSeq: 7 })
     expect(response.result).toEqual({ ok: true, value: { sessionId: 's-child' } })
+  })
+
+  it('routes session delete through the wire', async () => {
+    let seen: RpcRequest<{ sessionId: SessionId }> | undefined
+    const api = scriptedApi({
+      sessions: {
+        delete: (request) => {
+          seen = request
+          return ok(request, { deleted: true as const })
+        },
+      },
+    })
+    const response = await client(api).sessions.delete({ sessionId: sid('s-gone') })
+    expect(seen?.payload).toEqual({ sessionId: 's-gone' })
+    expect(response.result).toEqual({ ok: true, value: { deleted: true } })
   })
 
   it('routes workspace rename, delete, and ordering through the wire', async () => {

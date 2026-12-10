@@ -182,6 +182,10 @@ export class SqliteSessionPersistence extends SessionPersistence implements Pers
     return this.coordinator.append(id, events)
   }
 
+  delete(id: SessionId): Promise<void> {
+    return this.coordinator.delete(id)
+  }
+
   override prepare(id: SessionId, signal?: AbortSignal): Promise<SessionPreparation> {
     return this.coordinator.prepare(id, signal)
   }
@@ -215,6 +219,16 @@ export class SqliteSessionPersistence extends SessionPersistence implements Pers
     signal?.throwIfAborted()
     const row = this.rowFor(id)
     return row === undefined ? undefined : sqliteRevision(this.storeIdentity, row)
+  }
+
+  /**
+   * Permanently delete the session's row; its events cascade through the
+   * `sessions` foreign key (opened with `PRAGMA foreign_keys = ON`). A
+   * definite absence is a no-op.
+   */
+  async deleteStored(id: SessionId): Promise<void> {
+    await this.ready
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
   }
 
   /**

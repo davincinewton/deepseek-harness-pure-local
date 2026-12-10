@@ -8,7 +8,7 @@ import { mkdir, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, ModelSelection, ModelSelectionRef, AgentOptions, AgentStatus, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-presets/types'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -1097,6 +1097,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const presetSwitches = new Map<SessionId, Promise<unknown>>()
   /** Client-chosen identity creation/resume, deduplicated across concurrent retries. */
   const sessionCreations = new Map<SessionId, Promise<Agent>>()
+  /**
+   * Disposal capabilities for the agents this proxy created or resumed. The
+   * handle is a capability only its holder can tear down; keeping it here lets
+   * `session.delete` stop a live session's loop and remove it from the store.
+   * Entries are pruned by the `session/disposed` listener below.
+   */
+  const sessionHandles = new Map<SessionId, AgentHandle>()
   /** Serializes path ownership and explicit title checks with Workspace mutations. */
   let workspaceCreationChain = Promise.resolve()
   const pendingQuestions = new Map<RpcId, PendingQuestion>()
@@ -1240,6 +1247,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     agentOptions,
     setup: async ({ meta, events }) =>
       (await composeAgent(resolveSessionPreset({ header: meta, events }))).setup,
+    // Generic RPC targets (model seat, prompt, rename) resume through here;
+    // retaining their disposal capabilities lets session.delete stop a session
+    // the user only opened, never one created elsewhere.
+    onResume: (sessionId, handle) => { sessionHandles.set(sessionId, handle) },
   })
 
   /** Send one transient frame to every connected mux consumer. */
@@ -1324,6 +1335,12 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     const agent = ctx.agents.get(session.id)
     if (agent?.session !== session) return
     broadcast({ type: 'session/queue', sessionId: session.id, items: queueItems(agent, event.data) })
+  })
+
+  // A disposed lifecycle's handle is spent: prune it so a later delete never
+  // disposes the same handle twice, and an id recreated later starts clean.
+  ctx.on('session/disposed', (session: Session) => {
+    sessionHandles.delete(session.id)
   })
 
   /** Remove a wait before settling it: synchronous deletion makes the first claimant win. */
@@ -1643,11 +1660,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // session's history was produced under that composition, and
           // rebuilding it differently would replay tool calls the model can no
           // longer make.
-          return (await ctx.agents.resume({
+          const resumed = await ctx.agents.resume({
             resumeSessionId: sessionId,
             agentOptions: agentOptions(),
             setup: (await composeAgent(storedPreset)).setup,
-          })).agent
+          })
+          // Retain the disposal capability: session.delete is the only path
+          // that may stop this agent and remove it from the store.
+          sessionHandles.set(sessionId, resumed)
+          return resumed.agent
         }
 
         try {
@@ -1656,7 +1677,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
         }
         const composition = await composeAgent(presetId)
-        return (await ctx.agents.create({
+        const created = await ctx.agents.create({
           sessionId,
           agentOptions: agentOptions(),
           meta: {
@@ -1664,7 +1685,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             ...composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset },
           },
           setup: composition.setup,
-        })).agent
+        })
+        sessionHandles.set(sessionId, created)
+        return created.agent
       })().catch((error: unknown) => {
         // Another Host entry path may have published the same identity while
         // this operation crossed an asynchronous persistence/filesystem step.
@@ -1693,6 +1716,63 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       throw new SessionCwdConflict(sessionId, cwd, agent.session.header.cwd)
     }
     return agent
+  }
+
+  /**
+   * Permanently delete one session: stop its live agent when this proxy owns
+   * the disposal capability and remove it from the store, delete the durable
+   * log, then release every workspace-registry reference (archive slot,
+   * membership, header index). Business rejections RETURN as RPC error shapes
+   * — an unknown identity is `session-not-found`, and a subagent-owned
+   * identity is reserved to the parent's activation lifecycle, the same fence
+   * rename/fork/prompt apply. Teardown and storage failures propagate to the
+   * carrier. The client learns of the removal through the existing
+   * `host/session-removed` frame emitted by the paired `session/disposed`.
+   * @param sessionId - the session to delete.
+   * @returns the business rejection, or `undefined` when the session is gone.
+   */
+  async function deleteSessionDurable(sessionId: SessionId): Promise<RpcError | undefined> {
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence === undefined) {
+      return {
+        code: 'internal',
+        message: 'cannot delete sessions: this deployment mounts no session-persistence backend',
+        details: {},
+      }
+    }
+    const header = (await persistence.list()).find(candidate => candidate.id === sessionId)
+    const live = ctx.sessions.get(sessionId)
+    const agent = ctx.agents.get(sessionId)
+    if (live === undefined && header === undefined) {
+      return {
+        code: 'session-not-found',
+        message: `session "${sessionId}" not found (not attached, no persisted log)`,
+        details: { sessionId },
+      }
+    }
+    const probe: Pick<Session, 'header'> | undefined = live ?? (header === undefined ? undefined : { header })
+    if (probe !== undefined && hasSubagentOwner(probe, agent)) {
+      return subagentOwnershipError(sessionId)
+    }
+    const handle = sessionHandles.get(sessionId)
+    if (handle !== undefined) {
+      sessionHandles.delete(sessionId)
+      // Dispose stops the loop, awaits its exit, unregisters the agent, and
+      // removes the session from the store — the retirement drain that follows
+      // `session/disposed` is waited out inside persistence.delete.
+      await handle.dispose()
+    } else if (ctx.sessions.get(sessionId) !== undefined || ctx.agents.get(sessionId) !== undefined) {
+      // A live identity this proxy did not create cannot be torn down safely
+      // from here: fail loud rather than delete under another owner.
+      return {
+        code: 'internal',
+        message: `cannot delete session "${sessionId}": a live agent owned outside this Host entry is attached`,
+        details: {},
+      }
+    }
+    await persistence.delete(sessionId)
+    await ctx.workspaceRegistry.forgetSession(sessionId)
+    return undefined
   }
 
   /** Resolve or create one path while holding the Host's workspace-create chain. */
@@ -2320,6 +2400,13 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
       },
 
+      async delete(request) {
+        const { sessionId } = request.payload
+        const rejected = await deleteSessionDurable(sessionId)
+        if (rejected !== undefined) return err(request, rejected)
+        return ok(request, { deleted: true as const })
+      },
+
       async fork(request) {
         const { sessionId, atSeq } = request.payload
         let source: SessionReadState
@@ -2818,10 +2905,32 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
 
       async delete(request) {
         const { workspaceId } = request.payload
-        const operation = workspaceCreationChain.then(() =>
-          ctx.workspaceRegistry.delete(brandWorkspaceId(workspaceId)))
+        const workspace = ctx.workspaceRegistry.get(brandWorkspaceId(workspaceId))
+        if (workspace === undefined) return workspaceNotFound(request, workspaceId)
+        // Deleting a workspace takes its sessions down with it: capture the
+        // membership before the record disappears, delete each session, then
+        // the registration. An id already gone (a retry after a partial
+        // failure) and a subagent-owned id (reserved to its parent's
+        // activation lifecycle) both pass the cascade without failing it.
+        const sessionIds = [...workspace.sessionIds]
+        const operation = workspaceCreationChain.then(async (): Promise<
+          { kind: 'rejected'; error: RpcError } | { kind: 'deleted'; deleted: boolean }
+        > => {
+          for (const sessionId of sessionIds) {
+            const rejected = await deleteSessionDurable(sessionId)
+            if (rejected === undefined) continue
+            if (rejected.code === 'session-not-found' || rejected.code === 'agent-busy') continue
+            return { kind: 'rejected', error: rejected }
+          }
+          return {
+            kind: 'deleted',
+            deleted: await ctx.workspaceRegistry.delete(brandWorkspaceId(workspaceId)),
+          }
+        })
         workspaceCreationChain = operation.then(() => undefined, () => undefined)
-        if (!await operation) return workspaceNotFound(request, workspaceId)
+        const result = await operation
+        if (result.kind === 'rejected') return err(request, result.error)
+        if (!result.deleted) return workspaceNotFound(request, workspaceId)
         return ok(request, { deleted: true as const })
       },
 

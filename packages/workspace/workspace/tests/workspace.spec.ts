@@ -942,3 +942,46 @@ describe('registry-global session archive', () => {
     expect(upgraded.registry.archivedSessionIds).toEqual([])
   })
 })
+
+describe('registry forgetSession', () => {
+  it('releases record membership, the archive slot, and the header index for a deleted session', async () => {
+    const dir = await makeDir('forget-home')
+    const result = await harness()
+    result.setSessions([header('doomed', dir, 1), header('kept', dir, 2)])
+    const workspace = await result.registry.create(dir)
+    await workspace.attachSession(SessionId('doomed'))
+    await workspace.attachSession(SessionId('kept'))
+    await result.registry.archiveSession(SessionId('doomed'))
+    expect(result.registry.archivedSessionIds).toEqual(['doomed'])
+
+    // The caller deleted the durable log already: persistence no longer lists it.
+    result.setSessions([header('kept', dir, 2)])
+    await result.registry.forgetSession(SessionId('doomed'))
+
+    // The record no longer accounts the released id — durable, not just filtered.
+    expect(storedRecord(result.pool, workspace.id).sessionIds).toEqual(['kept'])
+    expect(workspace.sessionIds).toEqual(['kept'])
+    expect(result.registry.archivedSessionIds).toEqual([])
+    expect(storedState(result.pool).archivedSessionIds).toEqual([])
+
+    // The released identity is now unknown: archiving it fails loud, not silent.
+    await expect(result.registry.archiveSession(SessionId('doomed')))
+      .rejects.toThrow(/cannot archive session 'doomed'/)
+
+    // Idempotent: ids nothing names are no-ops.
+    await result.registry.forgetSession(SessionId('doomed'))
+    await result.registry.forgetSession(SessionId('never-seen'))
+    expect(storedRecord(result.pool, workspace.id).sessionIds).toEqual(['kept'])
+  })
+
+  it('releases a session no workspace accounts without touching the records', async () => {
+    const dir = await makeDir('forget-stray')
+    const other = await makeDir('forget-other')
+    const result = await harness()
+    result.setSessions([header('stray', dir, 1)])
+    const workspace = await result.registry.create(other)
+    await result.registry.forgetSession(SessionId('stray'))
+    expect(result.registry.archivedSessionIds).toEqual([])
+    expect(storedRecord(result.pool, workspace.id).sessionIds).toEqual([])
+  })
+})

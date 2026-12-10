@@ -532,6 +532,18 @@ export class SessionRuntime implements ISessions {
   }
 
   /**
+   * Permanently delete one session. The row drops at resolution (the
+   * manager's local echo); the Host's `host/session-removed` frame then
+   * converges the rest of the removal bookkeeping.
+   * @param sessionId - the session to delete.
+   */
+  async deleteSession(sessionId: SessionId): Promise<void> {
+    const result = await this.manager.deleteSession(sessionId)
+    if (!result.ok) throw new Error(`session delete failed: ${result.error.code}: ${result.error.message}`)
+    this.projectList()
+  }
+
+  /**
    * Resolve an Agent-scoped context view (use-and-discard).
    * @param id - session id (the agent identity — 1:1 same axis).
    * @returns scoped ctx, or undefined for a session neither listed nor already scoped.

@@ -96,6 +96,15 @@ export interface ISessions {
    */
   fork(opts: { sessionId: SessionId; atSeq?: number; increaseTitle?: boolean }): Promise<SessionId>
   /**
+   * Permanently delete one session: the Host stops its live agent, deletes
+   * its durable log, and releases its workspace references. The row leaves
+   * the list through the existing `host/session-removed` stream frame (the
+   * local echo drops it at resolution); a removed current session's
+   * conversation keeps its locked removed state.
+   * @param sessionId - the session to delete.
+   */
+  deleteSession(sessionId: SessionId): Promise<void>
+  /**
    * Register a per-session standard-props provider (hooks become `use<Name>`
    * selector hooks on the render side; props spread verbatim).
    * @param descriptor - static member roster plus per-session resolver.

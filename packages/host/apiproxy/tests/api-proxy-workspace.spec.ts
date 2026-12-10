@@ -75,23 +75,32 @@ async function harness(
   const storageDomain = new DomainFacility(ctx, { backend: 'memory', routes: {} })
   ctx.storage.mount('domain', storageDomain)
   ctx.provide('storageDomain', storageDomain)
-  ctx.provide('sessionPersistence', { list: () => Promise.resolve([]) } as never)
+  ctx.provide('sessionPersistence', {
+    list: () => Promise.resolve([]),
+    delete: () => Promise.resolve(),
+    // locate() undefined keeps the list's cold blank-probe off this fake.
+    locate: () => undefined,
+  } as never)
   await ctx.plugin(WorkspaceRegistry)
 
+  // Each created session lives in its OWN child fiber: disposing the handle's
+  // fiber detaches the session (and emits session/disposed), mirroring the
+  // real agent lifecycle the retained AgentHandle capability drives.
   const factory: AgentFactory = {
     async createAgent(_ownerCtx, options) {
-      const session = ctx.sessions.create(
-        options.sessionId,
-        options.meta === undefined ? {} : { meta: options.meta },
-      )
-      const agent = stubAgent(session)
-      const unregister = ctx.agents.register(agent)
+      let session!: Session
+      let agent!: Agent
+      const fiber = await ctx.plugin(Object.assign((inner: Context) => {
+        session = inner.sessions.create(
+          options.sessionId,
+          options.meta === undefined ? {} : { meta: options.meta },
+        )
+        agent = stubAgent(session)
+        inner.agents.register(agent)
+      }, { inject: ['sessions', 'agents'] }))
       return {
         agent,
-        dispose: () => {
-          unregister()
-          return Promise.resolve()
-        },
+        dispose: () => fiber.dispose(),
       }
     },
     async resume() {
@@ -495,23 +504,36 @@ describe('Host Workspace increments', () => {
     expect(await next).toMatchObject({ done: true })
   })
 
-  it('deletes the registration, keeps its session and folder, and streams one removal', async () => {
+  it('deletes the workspace with its sessions, keeps the folder, and streams the removals', async () => {
     const { api, ctx, root } = await harness()
     const workspace = expectOk(await api.workspace.create(request({ path: stageDir(root, 'delete-me') }))).workspace
-    const sessionId = SessionId('session-kept-after-workspace-delete')
+    const sessionId = SessionId('session-deleted-with-workspace')
     expectOk(await api.sessions.create(request({ workspaceId: workspace.workspaceId, sessionId })))
 
     const abort = new AbortController()
     const stream: AsyncIterator<RpcRequest<HostFrame>> =
       api.events.host(request({}), abort.signal)[Symbol.asyncIterator]()
-    const removed = nextHostFrame(stream)
+    // The cascade emits the session removal and the record detach before the
+    // workspace removal; collect frames until the terminal one arrives.
+    let sessionRemoved = false
+    const collect = (async () => {
+      for (;;) {
+        const next = await stream.next()
+        if (next.done === true) throw new Error('Host stream ended before the workspace removal')
+        const payload = next.value.payload
+        if (payload.type === 'host/session-removed' && payload.sessionId === sessionId) sessionRemoved = true
+        if (payload.type === 'host/workspace-removed') return next.value
+      }
+    })()
     expectOk(await api.workspace.delete(request({ workspaceId: workspace.workspaceId })))
-    expect(await removed).toMatchObject({
+    expect(await collect).toMatchObject({
       payload: { type: 'host/workspace-removed', workspaceId: workspace.workspaceId },
     })
+    expect(sessionRemoved).toBe(true)
     expect(expectOk(await api.workspace.list(request({}))).items).toEqual([])
-    expect(expectOk(await api.sessions.list(request({}))).items.map(item => item.sessionId)).toContain(sessionId)
-    expect(ctx.agents.get(sessionId)).toBeDefined()
+    expect(expectOk(await api.sessions.list(request({}))).items.map(item => item.sessionId)).not.toContain(sessionId)
+    expect(ctx.agents.get(sessionId)).toBeUndefined()
+    expect(ctx.sessions.get(sessionId)).toBeUndefined()
     expect(existsSync(workspace.path)).toBe(true)
 
     const missing = await api.workspace.delete(request({ workspaceId: workspace.workspaceId }))
@@ -524,7 +546,7 @@ describe('Host Workspace increments', () => {
     expect(reregistered.workspaceId).not.toBe(workspace.workspaceId)
     expect(reregistered.path).toBe(workspace.path)
     expect(reregistered.sessionIds).toEqual([])
-    expect(expectOk(await api.sessions.list(request({}))).items.map(item => item.sessionId)).toContain(sessionId)
+    expect(expectOk(await api.sessions.list(request({}))).items.map(item => item.sessionId)).not.toContain(sessionId)
     abort.abort()
   })
 

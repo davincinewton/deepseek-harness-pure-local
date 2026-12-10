@@ -255,6 +255,33 @@ export class WorkspaceRegistry extends Service {
   }
 
   /**
+   * Release one deleted session from every registry reference: the sessionIds
+   * slot of each workspace record accounting it, the header index, and the
+   * registry-global archive set. Idempotent — an id no reference names is a
+   * no-op. Callers run this AFTER the session's durable log is deleted.
+   * @param sessionId - The deleted session to release.
+   * @returns resolution after durability.
+   */
+  forgetSession(sessionId: SessionId): Promise<void> {
+    return this.enqueueOperation(async () => {
+      // Detach while the header index still resolves the id: the record's
+      // membership prune keys off canonical session paths.
+      for (const entity of this.entities.values()) {
+        await entity.detachSession(sessionId)
+      }
+      this.headers.delete(sessionId)
+      this.sessionPaths.delete(sessionId)
+      this.invalidSessionPaths.delete(sessionId)
+      const state = this.requireState()
+      if (!state.archivedSessionIds.includes(sessionId)) return
+      await this.setState({
+        ...state,
+        archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
+      })
+    })
+  }
+
+  /**
    * Whether a session is live, header-indexed, or present in a fresh
    * persistence listing. Only a definite miss returns false — a failing
    * `sessionPersistence.list()` propagates so storage faults never

@@ -1,0 +1,7 @@
+- dialog "删除会话":
+  - heading "删除会话" [level=2]
+  - button "关闭":
+    - img
+  - paragraph: 将永久删除“{{workspace}}”及其会话记录。此操作无法撤销。
+  - button "取消"
+  - button "删除会话"

@@ -75,6 +75,30 @@ describe('API Remote Agent resolver races', () => {
     await ctx.fiber.dispose()
   })
 
+  it('reports each resumed handle to the onResume sink once, never for a live reuse', async () => {
+    const ctx = await createContext()
+    const sessionId = sid('resume-sink')
+    const meta = header(sessionId)
+    provideSession(ctx, meta, () => Promise.resolve({ meta, events: [] }))
+    const session = ctx.sessions.create(sessionId, { meta: { cwd: '/proj' } })
+    const handle = { agent: stubAgent(ctx, session), dispose: () => Promise.resolve() }
+    const resume = vi.spyOn(ctx.agents, 'resume').mockImplementation(async () => {
+      ctx.agents.register(handle.agent)
+      return handle
+    })
+    const onResume = vi.fn()
+    const resolve = createApiRemoteAgentResolver(ctx, { onResume })
+
+    await resolve(sessionId)
+    // The second resolution sees the live agent: no second resume, no second report.
+    await resolve(sessionId)
+
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(onResume).toHaveBeenCalledTimes(1)
+    expect(onResume).toHaveBeenCalledWith(sessionId, handle)
+    await ctx.fiber.dispose()
+  })
+
   it('rejects a subagent Session published after durable inspection', async () => {
     const ctx = await createContext()
     const sessionId = sid('owned-attach-race')

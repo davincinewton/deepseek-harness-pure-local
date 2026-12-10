@@ -1664,6 +1664,26 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       details: { sessionId: request.payload.sessionId },
     })
   }
+  /** Fixture cascade primitive: remove one session's row, log, workspace
+   *  membership, and archive slot, emitting the frames the real host pushes
+   *  on deletion (membership/archive releases first, then the removal). */
+  const dropSession = (sessionId: SessionId): void => {
+    const index = sessions.findIndex(summary => summary.sessionId === sessionId)
+    if (index !== -1) sessions.splice(index, 1)
+    logs.delete(sessionId)
+    for (const workspace of workspaces) {
+      if (!workspace.sessionIds.includes(sessionId)) continue
+      workspace.sessionIds = workspace.sessionIds.filter(id => id !== sessionId)
+      workspace.updatedAt = new Date().toISOString()
+      emitHost({ type: 'host/workspace-changed', workspace: { ...workspace } })
+    }
+    const archivedIndex = archivedSessionIds.indexOf(sessionId)
+    if (archivedIndex !== -1) {
+      archivedSessionIds.splice(archivedIndex, 1)
+      emitHost({ type: 'host/archived-sessions-changed', archivedSessionIds: [...archivedSessionIds] })
+    }
+    emitHost({ type: 'host/session-removed', sessionId })
+  }
   const setRunning = (id: SessionId, running: boolean): void => {
     const summary = summaryOf(id)
     if (summary === undefined || summary.running === running) return
@@ -2308,6 +2328,12 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         const appended = logOf(sessionId).at(-1) as SessionEvent
         return ok(request, { title: normalized, seq: appended.seq })
       },
+      delete: (request) => {
+        const missing = requireSession(request)
+        if (missing !== undefined) return missing
+        dropSession(request.payload.sessionId)
+        return ok(request, { deleted: true as const })
+      },
       fork: (request) => {
         const { sessionId, atSeq } = request.payload
         const source = summaryOf(sessionId)
@@ -2619,6 +2645,13 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
             message: `no workspace ${workspaceId}`,
             details: { workspaceId },
           })
+        }
+        // The workspace deletion takes its sessions down with it, mirroring
+        // the host cascade: each member drops (with its frames) before the
+        // registration itself.
+        const workspace = workspaces[index]
+        if (workspace !== undefined) {
+          for (const sessionId of [...workspace.sessionIds]) dropSession(sessionId)
         }
         workspaces.splice(index, 1)
         emitHost({ type: 'host/workspace-removed', workspaceId })
@@ -3084,6 +3117,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.models': return this.api.sessions.models(request)
       case 'session.selectModel': return this.api.sessions.selectModel(request)
       case 'session.rename': return this.api.sessions.rename(request)
+      case 'session.delete': return this.api.sessions.delete(request)
       case 'session.fork': return this.api.sessions.fork(request)
       case 'session.prompt': return this.api.sessions.prompt(request)
       case 'session.attachment': return this.api.sessions.attachment(request)

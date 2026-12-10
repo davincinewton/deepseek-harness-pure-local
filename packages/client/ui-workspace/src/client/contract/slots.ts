@@ -114,7 +114,11 @@ export type WorkspaceBrowserInjected = DirectoryPickingInjected & {
   forkSession: (sessionId: SessionId) => void
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
-  /** Delete only a Host Workspace registration; directory and Session logs remain. */
+  /**
+   * Delete a Host Workspace registration AND its sessions: the Host deletes
+   * every accounted session (stopping live agents, deleting logs) before the
+   * registration; the directory and user files remain.
+   */
   deleteWorkspace: (workspaceId: WorkspaceId) => Promise<void>
   /**
    * Reorder a Workspace in the durable registry display order.
@@ -127,6 +131,12 @@ export type WorkspaceBrowserInjected = DirectoryPickingInjected & {
    * session clears the selection into the New Session view state.
    */
   archiveSession: (sessionId: SessionId) => Promise<void>
+  /**
+   * Permanently delete a Session: the Host stops its live agent, deletes its
+   * durable log, and releases its workspace references. Destructive and
+   * irreversible — the row menu gates it behind a confirmation dialog.
+   */
+  deleteSession: (sessionId: SessionId) => Promise<void>
   /**
    * Reorder a session inside its Workspace account (DOM-insertBefore
    * semantics: omitted anchor appends to the end). The view refreshes from

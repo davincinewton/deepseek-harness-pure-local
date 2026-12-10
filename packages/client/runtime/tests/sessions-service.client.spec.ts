@@ -594,6 +594,26 @@ describe('fork', () => {
   })
 })
 
+describe('deleteSession', () => {
+  it('deletes via the wire, drops the projected row, and surfaces a Host rejection', async () => {
+    const b = bench()
+    await feedList(b, [{ id: 'doomed' }, { id: 'kept' }])
+    expect(b.svc.list.getSnapshot().byId[sid('doomed')]).toBeDefined()
+
+    await expect(b.svc.deleteSession(sid('doomed'))).resolves.toBeUndefined()
+    expect(b.api.callsOf('session.delete')).toEqual([{ sessionId: 'doomed' }])
+    await Promise.resolve() // service projection flush
+    expect(b.svc.list.getSnapshot().byId[sid('doomed')]).toBeUndefined()
+    expect(b.svc.list.getSnapshot().byId[sid('kept')]).toBeDefined()
+
+    b.api.onDelete = () => Promise.resolve(err({
+      code: 'agent-busy', message: 'owned', details: { reason: 'use subagent delivery' },
+    } as never))
+    await expect(b.svc.deleteSession(sid('kept'))).rejects.toThrow('session delete failed: agent-busy: owned')
+    expect(b.svc.list.getSnapshot().byId[sid('kept')]).toBeDefined()
+  })
+})
+
 describe('scope lifecycle rides the list mirror (entity parity: no client-side pre-birth)', () => {
   it('a session-added frame births the row (blank) and makes the scope resolvable; removal prunes it', async () => {
     const b = bench()

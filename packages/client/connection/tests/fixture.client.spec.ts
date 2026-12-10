@@ -654,6 +654,37 @@ describe('createFixtureApi', () => {
     expect(titleFrames[0]).toMatchObject({ seq: acceptedSeq })
   })
 
+  it('session.delete covers not-found, drops the session, and emits the removal frames', async () => {
+    const api = createFixtureApi()
+    const abort = new AbortController()
+    const seen: HostFrame[] = []
+    const consuming = (async () => {
+      for await (const envelope of api.events.host(req({}), abort.signal)) {
+        seen.push(envelope.payload)
+        if (envelope.payload.type === 'host/session-removed' && envelope.payload.sessionId === sid('fx-beta')) abort.abort()
+      }
+    })()
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    const missing = await api.sessions.delete(req({ sessionId: sid('fx-void') }))
+    expect(missing.result).toMatchObject({ ok: false, error: { code: 'session-not-found', details: { sessionId: 'fx-void' } } })
+
+    const deleted = await api.sessions.delete(req({ sessionId: sid('fx-beta') }))
+    expect(deleted.result).toEqual({ ok: true, value: { deleted: true } })
+    await consuming
+    expect(seen).toContainEqual({ type: 'host/session-removed', sessionId: sid('fx-beta') })
+
+    const sessions = await api.sessions.list(req({}))
+    if (!sessions.result.ok) throw new Error('session list failed')
+    const ids = sessions.result.value.items.map(session => session.sessionId)
+    expect(ids).not.toContain('fx-beta')
+    expect(ids).toContain('fx-alpha')
+    // The account released the deleted id.
+    const list = await api.workspace.list(req({}))
+    if (!list.result.ok) throw new Error('workspace list failed')
+    expect(list.result.value.items[0]?.sessionIds).not.toContain('fx-beta')
+  })
+
   it('workspace.insertSessionBefore moves, appends, no-ops, and rejects invalid ids', async () => {
     const api = createFixtureApi()
     const wsid = 'fx-ws-fixture' as WorkspaceId
@@ -677,14 +708,14 @@ describe('createFixtureApi', () => {
     expect(noop.result.value.workspace.updatedAt).toBe(before)
   })
 
-  it('workspace.delete removes only the Workspace row and emits the removal frame', async () => {
+  it('workspace.delete removes the Workspace with its sessions and emits the removal frames', async () => {
     const api = createFixtureApi()
     const abort = new AbortController()
     const seen: HostFrame[] = []
     const consuming = (async () => {
       for await (const envelope of api.events.host(req({}), abort.signal)) {
         seen.push(envelope.payload)
-        abort.abort()
+        if (envelope.payload.type === 'host/workspace-removed') abort.abort()
       }
     })()
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -693,13 +724,17 @@ describe('createFixtureApi', () => {
     const deleted = await api.workspace.delete(req({ workspaceId: 'fx-ws-fixture' as WorkspaceId }))
     expect(deleted.result).toEqual({ ok: true, value: { deleted: true } })
     await consuming
-    expect(seen).toEqual([{ type: 'host/workspace-removed', workspaceId: 'fx-ws-fixture' }])
+    // The cascade drops every accounted session before the registration.
+    for (const sessionId of ['fx-alpha', 'fx-beta', 'fx-gamma']) {
+      expect(seen).toContainEqual({ type: 'host/session-removed', sessionId: sid(sessionId) })
+    }
+    expect(seen.at(-1)).toEqual({ type: 'host/workspace-removed', workspaceId: 'fx-ws-fixture' })
     const list = await api.workspace.list(req({}))
     if (!list.result.ok) throw new Error('workspace list failed')
     expect(list.result.value.items.some(workspace => workspace.workspaceId === 'fx-ws-fixture')).toBe(false)
     const sessions = await api.sessions.list(req({}))
     if (!sessions.result.ok) throw new Error('session list failed')
-    expect(sessions.result.value.items.map(session => session.sessionId)).toContain('fx-alpha')
+    expect(sessions.result.value.items.map(session => session.sessionId)).not.toContain('fx-alpha')
   })
 
   it('session.create({workspaceId}) lands on the account and unknown ids error', async () => {

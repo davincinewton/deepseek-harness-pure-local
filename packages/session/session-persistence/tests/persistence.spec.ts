@@ -101,6 +101,10 @@ class MemoryPersistence extends SessionPersistence implements PersistenceBackend
     return this.coordinator.append(id, events)
   }
 
+  delete(id: SessionId): Promise<void> {
+    return this.coordinator.delete(id)
+  }
+
   override prepare(id: SessionId, signal?: AbortSignal): ReturnType<PersistenceCoordinator['prepare']> {
     return this.coordinator.prepare(id, signal)
   }
@@ -134,6 +138,10 @@ class MemoryPersistence extends SessionPersistence implements PersistenceBackend
   async readStoredRevision(id: SessionId): Promise<SessionPersistenceRevision | undefined> {
     const entry = this.store.get(id)
     return entry === undefined ? undefined : memoryRevision(entry)
+  }
+
+  async deleteStored(id: SessionId): Promise<void> {
+    this.store.delete(id)
   }
 
   async appendBatch(m: SessionHeader, events: readonly SessionEvent[], _isMaterialized: boolean): Promise<void> {
@@ -211,6 +219,10 @@ class ControlledBackend implements PersistenceBackend<never> {
     return entry === undefined ? undefined : memoryRevision(entry)
   }
 
+  async deleteStored(id: SessionId): Promise<void> {
+    this.store.delete(id)
+  }
+
   async appendBatch(m: SessionHeader, events: readonly SessionEvent[], _isMaterialized: boolean): Promise<void> {
     const attempt = ++this.appendAttempts
     await this.beforeAppend?.(attempt)
@@ -266,6 +278,53 @@ describe('the inherited readRaw default', () => {
     await expect(
       ctx.sessionPersistence.readRaw(SessionId('any-session'), controller.signal),
     ).rejects.toThrow('aborted')
+  })
+})
+
+describe('PersistenceCoordinator delete', () => {
+  it('rejects deletion while a live session owns the log, and succeeds after disposal', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemoryPersistence)
+    let session!: Session
+    const sessionFiber = await ctx.plugin(Object.assign((inner: Context) => {
+      session = inner.sessions.create(SessionId('delete-live'))
+    }, { inject: ['sessions'] }))
+    try {
+      session.append('turn/start', { turn: 1 })
+      await ctx.sessions.flush(session)
+
+      await expect(ctx.sessionPersistence.delete(session.id))
+        .rejects.toThrow(/while a live session owns it/)
+
+      await sessionFiber.dispose()
+      await ctx.sessionPersistence.delete(session.id)
+      expect(await ctx.sessionPersistence.list()).toEqual([])
+    } finally {
+      await sessionFiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('deletion waits for a just-disposed lifecycle to drain its buffered tail', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemoryPersistence)
+    let session!: Session
+    const sessionFiber = await ctx.plugin(Object.assign((inner: Context) => {
+      session = inner.sessions.create(SessionId('delete-drain'))
+    }, { inject: ['sessions'] }))
+    try {
+      // Buffer events WITHOUT flushing: retirement on disposal drains them.
+      session.append('turn/start', { turn: 1 })
+      await sessionFiber.dispose()
+      // The delete queues behind that drain instead of racing it.
+      await ctx.sessionPersistence.delete(session.id)
+      expect(await ctx.sessionPersistence.list()).toEqual([])
+    } finally {
+      await sessionFiber.dispose()
+      await ctx.fiber.dispose()
+    }
   })
 })
 
