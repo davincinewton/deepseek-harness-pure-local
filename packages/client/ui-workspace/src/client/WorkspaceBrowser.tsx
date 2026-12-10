@@ -954,8 +954,11 @@ export function WorkspaceBrowser({
     setSessionDeleteTarget({ sessionId, title: currentTitle })
     setSessionDeleteError(null)
   }
+  // Always escapable, including mid-flight: a pending delete still lands
+  // server-side (the row leaves via the manager echo and the removal frame
+  // either way), so a hung request must never trap the user in a modal with
+  // no live controls.
   const closeSessionDelete = () => {
-    if (sessionDeleting) return
     setSessionDeleteTarget(null)
     setSessionDeleteError(null)
   }
@@ -965,6 +968,10 @@ export function WorkspaceBrowser({
     setSessionDeleting(true)
     setSessionDeleteError(null)
     deleteSession(sessionDeleteTarget.sessionId).then(() => {
+      // Clear the in-flight flag with the target: leaving it true strands the
+      // next attempt in a pre-confirmed pending state whose guard swallows the
+      // click, so the second delete in a mount would never reach the Host.
+      setSessionDeleting(false)
       setSessionDeleteTarget(null)
     }).catch((reason: unknown) => {
       setSessionDeleting(false)
@@ -985,8 +992,9 @@ export function WorkspaceBrowser({
     setDeleteCommittedId(null)
     setDeleteTarget(null)
   }, [deleteCommittedId, workspaces])
+  // Same escape posture as the session delete dialog: never trap the user in
+  // a modal with no live controls while a request is pending.
   const closeDelete = () => {
-    if (deleting) return
     setDeleteTarget(null)
     setDeleteError(null)
   }
@@ -1279,7 +1287,7 @@ export function WorkspaceBrowser({
           : { description: t('delete.desc', { name: deleteTarget.title }) }}
         footer={(
           <>
-            <Button variant="outline" disabled={deleting} onClick={closeDelete}>{t('cancel')}</Button>
+            <Button variant="outline" onClick={closeDelete}>{t('cancel')}</Button>
             <Button
               variant="outline"
               className={css.deleteAction}
@@ -1304,7 +1312,7 @@ export function WorkspaceBrowser({
           : { description: t('delete.session.desc', { name: sessionDeleteTarget.title }) }}
         footer={(
           <>
-            <Button variant="outline" disabled={sessionDeleting} onClick={closeSessionDelete}>{t('cancel')}</Button>
+            <Button variant="outline" onClick={closeSessionDelete}>{t('cancel')}</Button>
             <Button
               variant="outline"
               className={css.deleteAction}

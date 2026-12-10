@@ -398,7 +398,7 @@ describe('WorkspaceBrowser', () => {
     expect(deleteSession).toHaveBeenCalledTimes(2)
   })
 
-  it('blocks closing the session delete dialog while the deletion is in flight', async () => {
+  it('closes the session delete dialog while the deletion is in flight', async () => {
     let resolveDelete!: () => void
     const deleteSession = vi.fn(() => new Promise<void>((resolve) => { resolveDelete = resolve }))
     mount({
@@ -411,12 +411,33 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '删除会话' }))
     fireEvent.click(screen.getByRole<HTMLButtonElement>('button', { name: '删除会话' }))
     expect(screen.getByRole('status').textContent).toBe('正在删除会话…')
-    // Escape and the close button are inert while the deletion is in flight.
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // The dialog stays escapable mid-flight: a hung request must never trap
+    // the user in a modal with no live controls.
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    expect(screen.getByRole('dialog', { name: '删除会话' })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
     await act(async () => { resolveDelete() })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('arms a second deletion after the first one succeeds', async () => {
+    const deleteSession = vi.fn(async () => {})
+    mount({
+      useSessions: hook(sessionState([summary('first-s', 2), summary('second-s', 1)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['first-s', 'second-s'])])),
+      deleteSession,
+    })
+    fireEvent.click(screen.getByText('alpha'))
+    const deleteViaRow = (title: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `会话“${title}”的操作` }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '删除会话' }))
+      fireEvent.click(screen.getByRole<HTMLButtonElement>('button', { name: '删除会话' }))
+    }
+    deleteViaRow('first-s')
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
+    deleteViaRow('second-s')
+    expect(deleteSession).toHaveBeenCalledTimes(2)
+    expect(deleteSession).toHaveBeenLastCalledWith(sid('second-s'))
+    await waitFor(() => { expect(screen.queryByRole('dialog')).toBeNull() })
   })
 
   it('renders a fork child as a top-level row without a session twist', () => {
@@ -1129,11 +1150,8 @@ describe('WorkspaceBrowser', () => {
     expect(deleteWorkspace).toHaveBeenCalledOnce()
     expect(deleteWorkspace).toHaveBeenCalledWith(wid('alpha'))
     expect(confirm.disabled).toBe(true)
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '取消' }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '取消' }).disabled).toBe(false)
     expect(screen.getByRole('status').textContent).toBe('正在删除工作区…')
-    fireEvent.keyDown(document, { key: 'Escape' })
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-    expect(screen.getByRole('dialog', { name: '删除工作区' })).toBeTruthy()
     await act(async () => { resolveDelete() })
     // RPC success alone does not close: the component waits until its
     // useWorkspaces projection has committed the removal, preventing a stale
@@ -1141,6 +1159,24 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByRole('dialog', { name: '删除工作区' })).toBeTruthy()
     rerender(browser, { useWorkspaces: hook(workspaceState([])) })
     expect(screen.queryByRole('dialog', { name: '删除工作区' })).toBeNull()
+  })
+
+  it('closes the workspace delete dialog while the deletion is in flight', async () => {
+    let resolveDelete!: () => void
+    const deleteWorkspace = vi.fn(() => new Promise<void>((resolve) => { resolveDelete = resolve }))
+    mount({
+      useWorkspaces: hook(workspaceState([workspace('alpha', [], 'Alpha')])),
+      deleteWorkspace,
+    })
+    fireEvent.click(screen.getByRole('button', { name: '工作区“Alpha”的操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除工作区' }))
+    fireEvent.click(screen.getByRole<HTMLButtonElement>('button', { name: '删除工作区' }))
+    expect(screen.getByRole('status').textContent).toBe('正在删除工作区…')
+    // Same escape posture as session deletion: pending never means trapped.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { resolveDelete() })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('keeps the delete dialog open on failure and allows retry or cancellation', async () => {
