@@ -384,9 +384,6 @@
 - id: tool-todo
   disabled: true
 
-- id: tool-web
-  disabled: true
-
 - id: tool-browser
   disabled: true
 

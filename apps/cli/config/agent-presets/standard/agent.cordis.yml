@@ -248,14 +248,6 @@
   config:
     allowParallelInProgress: true
 
-# The `web` service and its search provider stay in the host composition; only
-# the model-facing tool is per-session.
-- id: tool-web
-  name: '@deepseek-ai/dsh-tool-web'
-  config:
-    fetch: false
-    searchTimeoutMs: 60000
-
 # The `browser` seam and its Puppeteer provider stay in the host composition;
 # only the model-facing tools are per-session. `browser_act` asks for approval
 # through the session's approval seam; reads and navigation do not.
