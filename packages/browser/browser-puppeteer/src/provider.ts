@@ -1,10 +1,10 @@
 /**
- * The Puppeteer-backed `BrowserProvider`: owns the Chrome Headless Shell
- * executable (cache lookup or first-run provisioning), the single browser
- * process, one managed page per {@link BrowserPageKey}, and an ephemeral
- * profile directory. All of it is released when the registering fiber disposes:
- * pages close, the browser quits, the child process is killed, and a
- * provider-created profile directory is removed.
+ * The Puppeteer-backed `BrowserProvider`: owns the browser executable (cache
+ * lookup, system-browser detection, or first-run provisioning), the single
+ * browser process, one managed page per {@link BrowserPageKey}, and an
+ * ephemeral profile directory. All of it is released when the registering
+ * fiber disposes: pages close, the browser quits, the child process is
+ * killed, and a provider-created profile directory is removed.
  * @module @deepseek-ai/dsh-browser-puppeteer/provider
  */
 
@@ -660,7 +660,8 @@ export class PuppeteerBrowserProvider implements BrowserProvider {
   }
 
   /**
-   * Launch Chrome Headless Shell under the configured `chromeSandbox` policy.
+   * Launch the browser binary (provisioned Chrome Headless Shell or a detected
+   * system Chrome/Chromium) under the configured `chromeSandbox` policy.
    * `off` launches unsandboxed immediately — an explicit operator posture, so
    * no sandboxed attempt is made and no notice is emitted. `auto` and
    * `require` launch sandboxed first; hosts whose policy denies the sandbox
@@ -675,8 +676,10 @@ export class PuppeteerBrowserProvider implements BrowserProvider {
   async #launch(executablePath: string, userDataDir: string): Promise<PuppeteerBrowser> {
     const launch = (args: string[]): Promise<PuppeteerBrowser> => puppeteer.launch({
       executablePath,
-      // The provisioned binary IS headless (Chrome Headless Shell);
-      // 'shell' launches it without a --headless flag.
+      // puppeteer-core turns 'shell' into the --headless flag: the provisioned
+      // Chrome Headless Shell accepts it, and a desktop Chrome/Chromium binary
+      // (Chrome 132+) runs its new headless mode with it — one launch path
+      // serves both binaries.
       headless: 'shell',
       userDataDir,
       args,
@@ -756,9 +759,20 @@ function withCancellation<T>(promise: Promise<T>, signal: AbortSignal | undefine
   })
 }
 
+/**
+ * Sandbox-denial signatures across Chrome's launch paths: the headless
+ * shell's classic message, and desktop Chrome's new-headless zygote failures
+ * (namespace move denied, setuid helper unusable).
+ */
+const SANDBOX_DENIAL_SIGNATURES = [
+  'No usable sandbox',
+  'move to new namespace',
+  'setuid sandbox is not running as root',
+] as const
+
 /** True when the launch error is the host denying Chrome's sandbox. */
 function isSandboxUnavailable(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('No usable sandbox')
+  return error instanceof Error && SANDBOX_DENIAL_SIGNATURES.some(signature => error.message.includes(signature))
 }
 
 /** Map a navigation failure onto the shared taxonomy. */

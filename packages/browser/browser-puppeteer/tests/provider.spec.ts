@@ -60,6 +60,14 @@ const browsersMock = {
 
 vi.mock('@puppeteer/browsers', () => browsersMock)
 
+// System-browser detection is mocked per test: provisionExecutable must stay
+// deterministic on hosts that do (and do not) ship a system Chrome.
+const { systemBrowserMock } = vi.hoisted(() => ({ systemBrowserMock: vi.fn((): string | undefined => undefined) }))
+vi.mock('../src/system-browser.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/system-browser.ts')>()),
+  detectSystemBrowser: systemBrowserMock,
+}))
+
 const { TimeoutError } = await import('puppeteer-core')
 const plugin = await import('@deepseek-ai/dsh-browser-puppeteer')
 const { PuppeteerBrowserProvider } = plugin
@@ -162,6 +170,7 @@ beforeEach(() => {
   browsersMock.getInstalledBrowsers.mockResolvedValue([])
   browsersMock.resolveBuildId.mockResolvedValue('145.0.7632.77')
   browsersMock.install.mockResolvedValue({ executablePath: '/fake/chrome-headless-shell' })
+  systemBrowserMock.mockReset()
 })
 
 /** A provider with one page already opened by a successful navigation. */
@@ -732,6 +741,39 @@ describe('PuppeteerBrowserProvider lifecycle', () => {
     await provider.dispose()
   })
 
+  it('retries a desktop Chrome new-headless namespace denial with --no-sandbox', async () => {
+    // Desktop Chrome (new headless) reports the denial through the setuid
+    // helper and zygote lines instead of the headless shell's message; the
+    // verbatim failure text below was captured from a real launch.
+    const logs: string[] = []
+    launchMock
+      .mockRejectedValueOnce(new Error(
+        'Failed to launch the browser process:  Code: null\n'
+        + 'The setuid sandbox is not running as root. Common causes:\n'
+        + 'Failed to move to new namespace: PID namespaces supported, Network namespace supported, but failed: errno = Operation not permitted\n'
+        + '[FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:242] Zygote process exited prematurely with exit code 82 (setuid sandbox: failed to move to new namespaces)\n',
+      ))
+      .mockImplementationOnce(async () => browser)
+    const provider = new PuppeteerBrowserProvider(providerOptions({ log: message => logs.push(message) }))
+    await expect(provider.navigate(pageKey, { url: 'https://example.com' })).resolves.toMatchObject({ statusCode: 200 })
+    expect(launchMock).toHaveBeenCalledTimes(2)
+    const retryArgs = (launchMock.mock.calls[1]![0] as { args: string[] }).args
+    expect(retryArgs).toContain('--no-sandbox')
+    expect(retryArgs).toContain('--disable-setuid-sandbox')
+    expect(logs.join('\n')).toContain('WITHOUT Chrome')
+    await provider.dispose()
+  })
+
+  it('recognizes the setuid-helper denial on its own', async () => {
+    launchMock
+      .mockRejectedValueOnce(new Error('The setuid sandbox is not running as root. Common causes: ...'))
+      .mockImplementationOnce(async () => browser)
+    const provider = new PuppeteerBrowserProvider(providerOptions())
+    await expect(provider.navigate(pageKey, { url: 'https://example.com' })).resolves.toMatchObject({ statusCode: 200 })
+    expect(launchMock).toHaveBeenCalledTimes(2)
+    await provider.dispose()
+  })
+
   it('launches unsandboxed immediately under chromeSandbox: "off", with no sandboxed attempt or notice', async () => {
     const logs: string[] = []
     const provider = new PuppeteerBrowserProvider(providerOptions({
@@ -839,6 +881,8 @@ describe('provisioning', () => {
     const logs: string[] = []
     expect(await plugin.provisionExecutable({ cacheDir: cache, log: message => logs.push(message) })).toBe(join(cache, '145'))
     expect(logs.join('\n')).toContain('already installed')
+    // The cached shell wins before system detection is consulted.
+    expect(systemBrowserMock).not.toHaveBeenCalled()
     expect(browsersMock.install).not.toHaveBeenCalled()
     await rm(cache, { recursive: true, force: true })
   })
@@ -883,6 +927,40 @@ describe('provisioning', () => {
     expect(await plugin.findInstalledExecutable('/cache')).toBeUndefined()
   })
 
+  it('uses a detected system browser when no shell is cached', async () => {
+    browsersMock.getInstalledBrowsers.mockResolvedValue([])
+    systemBrowserMock.mockReturnValue('/usr/bin/google-chrome')
+    const logs: string[] = []
+    expect(await plugin.provisionExecutable({ cacheDir: '/cache', log: message => logs.push(message) })).toBe('/usr/bin/google-chrome')
+    expect(logs.join('\n')).toContain('using the system browser at /usr/bin/google-chrome')
+    expect(browsersMock.install).not.toHaveBeenCalled()
+  })
+
+  it('skips system detection when a buildId is pinned', async () => {
+    // A pinned build id is an exact-version request; the download must honor
+    // it even when a system browser could answer instead.
+    browsersMock.getInstalledBrowsers.mockResolvedValue([])
+    systemBrowserMock.mockReturnValue('/usr/bin/google-chrome')
+    const path = await plugin.provisionExecutable({ cacheDir: '/cache', buildId: '145.0.7632.77' })
+    expect(systemBrowserMock).not.toHaveBeenCalled()
+    expect(path).toBe('/fake/chrome-headless-shell')
+    expect(browsersMock.install).toHaveBeenCalledWith(expect.objectContaining({ buildId: '145.0.7632.77' }))
+  })
+
+  it('uses a detected system browser in off mode instead of failing', async () => {
+    browsersMock.getInstalledBrowsers.mockResolvedValue([])
+    systemBrowserMock.mockReturnValue('/usr/bin/chromium')
+    const logs: string[] = []
+    const provider = new PuppeteerBrowserProvider(
+      providerOptions({ executablePath: '', provision: 'off', log: message => logs.push(message) }),
+    )
+    provider.prewarm()
+    await vi.waitFor(() =>{  expect(logs.join('\n')).toContain('using the system browser at /usr/bin/chromium') })
+    expect(provider.available()).toBe(true)
+    expect(browsersMock.install).not.toHaveBeenCalled()
+    await provider.dispose()
+  })
+
   it('reports the completed download through the progress callback', async () => {
     type InstallOptions = { downloadProgressCallback?: (downloaded: number, total: number) => void }
     browsersMock.install.mockImplementationOnce(async (options?: InstallOptions) => {
@@ -907,8 +985,9 @@ describe('provisioning', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROVISION_FAILED' }))
   })
 
-  it('treats "off" mode with no cached build as unusable (loud, structured)', async () => {
+  it('treats "off" mode with no cached build and no system browser as unusable (loud, structured)', async () => {
     browsersMock.getInstalledBrowsers.mockResolvedValue([])
+    systemBrowserMock.mockReturnValue(undefined)
     const logs: string[] = []
     const provider = new PuppeteerBrowserProvider(
       providerOptions({ executablePath: '', provision: 'off', log: message => logs.push(message) }),
@@ -916,7 +995,7 @@ describe('provisioning', () => {
     provider.prewarm()
     await vi.waitFor(() =>{  expect(provider.available()).toBe(false) })
     // The boot-time failure is announced, not deferred to the first operation.
-    expect(logs.join('\n')).toContain('not available — Chrome Headless Shell is not present')
+    expect(logs.join('\n')).toContain('not available — no Chrome Headless Shell is cached, no system Chrome or Chromium was detected')
     await expect(provider.navigate(pageKey, { url: 'https://example.com' })).rejects.toBeInstanceOf(Error)
     expect(browsersMock.install).not.toHaveBeenCalled()
     await provider.dispose()

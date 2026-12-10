@@ -269,8 +269,10 @@
     # The native browser capability seam (ctx.browser). It coexists with the
     # mcp-chrome bridge above: the bridge drives the user's real logged-in
     # Chrome, while the seam drives a clean scripted headless page. First use
-    # provisions Chrome Headless Shell into ~/.cache/puppeteer (the check runs
-    # at boot, the download never blocks it); disable the rows to opt out.
+    # resolves the browser binary — a cached Chrome Headless Shell in
+    # ~/.cache/puppeteer, an installed system Chrome/Chromium, or a download
+    # on first run (the check runs at boot, the download never blocks it);
+    # disable the rows to opt out.
     - id: browser
       name: '@deepseek-ai/dsh-browser'
 

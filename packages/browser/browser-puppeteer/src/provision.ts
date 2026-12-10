@@ -1,6 +1,7 @@
 /**
- * Chrome Headless Shell provisioning: locate an installed binary in the
- * `@puppeteer/browsers` cache, or download it on first use. This is the step the
+ * Browser executable provisioning: locate a Chrome Headless Shell in the
+ * `@puppeteer/browsers` cache, fall back to a detected system Chrome or
+ * Chromium, or download the shell on first use. This is the step the
  * `puppeteer` npm package would hide in a `postinstall` script; the harness
  * denies unreviewed lifecycle scripts, so provisioning is an explicit,
  * idempotent runtime action the provider plugin owns (decided in the browser
@@ -13,6 +14,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Browser, detectBrowserPlatform, getInstalledBrowsers, install, resolveBuildId } from '@puppeteer/browsers'
 import { BrowserError } from '@deepseek-ai/dsh-browser'
+import { detectSystemBrowser } from './system-browser.ts'
 
 /** Default browser cache root, matching the documented `~/.cache/puppeteer` location. */
 export const DEFAULT_CACHE_DIR = join(homedir(), '.cache', 'puppeteer')
@@ -48,17 +50,19 @@ export async function findInstalledExecutable(cacheDir: string, buildId?: string
 }
 
 /**
- * Ensure a Chrome Headless Shell executable exists and return its path.
+ * Ensure a launchable browser executable exists and return its path.
  * Resolution order: an explicitly configured `buildId` cache hit → newest
- * cached build (no `buildId`) → network install of the requested (or current
- * stable) build. Every outcome reports through `log` (cache hit, download
- * start, download completion) so a boot can announce its browser state
- * without the operator polling. Provisioning failures throw
- * {@link BrowserError} `BROWSER_PROVISION_FAILED` with the network/platform
- * cause chained; nothing is silently skipped.
+ * cached build (no `buildId`) → a detected system Chrome/Chromium (only when
+ * no `buildId` is pinned — a pin is an exact-version request an unpinned
+ * system browser cannot answer) → network install of the requested (or
+ * current stable) shell build. Every outcome reports through `log` (cache
+ * hit, system detection, download start, download completion) so a boot can
+ * announce its browser state without the operator polling. Provisioning
+ * failures throw {@link BrowserError} `BROWSER_PROVISION_FAILED` with the
+ * network/platform cause chained; nothing is silently skipped.
  *
  * @param options - cache directory, optional pinned build id, progress sink.
- * @returns the executable path of a present build.
+ * @returns the executable path of a present browser build.
  */
 export async function provisionExecutable(options: {
   readonly cacheDir: string
@@ -77,9 +81,16 @@ export async function provisionExecutable(options: {
     log?.(`browser: Chrome Headless Shell is already installed at ${found}`)
     return found
   }
+  if (buildId === undefined) {
+    const system = detectSystemBrowser()
+    if (system !== undefined) {
+      log?.(`browser: no cached Chrome Headless Shell; using the system browser at ${system}`)
+      return system
+    }
+  }
   if (options.provision === 'off') {
     throw new BrowserError(
-      'Chrome Headless Shell is not present and provisioning is disabled (provision: "off"); install it, point executablePath at it, or set provision: "auto"',
+      'no Chrome Headless Shell is cached, no system Chrome or Chromium was detected, and provisioning is disabled (provision: "off"); install one, point executablePath at it, or set provision: "auto"',
       'BROWSER_PROVISION_FAILED',
     )
   }

@@ -1,11 +1,12 @@
 /**
- * Opt-in real-browser proof: with `DSH_BROWSER_REAL=1`, provisions (or reuses)
- * a real Chrome Headless Shell through the plugin's own `provision: auto`
- * path, then drives a local fixture page through the full seam: navigate,
- * snapshot with accessible names, fill and click via `::-p-aria`/`::-p-text`,
- * extract, structured extract-list, an indexed click among visible matches,
- * selector/navigation waits, and PNG screenshot. Skipped by default so CI and
- * offline runs are unaffected.
+ * Opt-in real-browser proof: with `DSH_BROWSER_REAL=1`, resolves a real
+ * browser binary through the plugin's own `provision: auto` path — a cached
+ * Chrome Headless Shell, a detected system Chrome/Chromium, or a fresh
+ * download — then drives a local fixture page through the full seam:
+ * navigate, snapshot with accessible names, fill and click via
+ * `::-p-aria`/`::-p-text`, extract, structured extract-list, an indexed click
+ * among visible matches, selector/navigation waits, and PNG screenshot.
+ * Skipped by default so CI and offline runs are unaffected.
  */
 
 import { createServer, type Server } from 'node:http'

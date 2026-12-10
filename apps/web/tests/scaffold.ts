@@ -436,9 +436,10 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       },
     },
     // The Puppeteer provider's boot prewarm must not reach the network or the
-    // terminal in this keyless lane: `provision: 'off'` keeps it cache-only
-    // and `announce: false` keeps its state lines off stderr (they still
-    // reach the session log). The seam's real-Chrome coverage is the opt-in
+    // terminal in this keyless lane: `provision: 'off'` keeps it off the
+    // network (a cache hit or local system-browser detection only) and
+    // `announce: false` keeps its state lines off stderr (they still reach
+    // the session log). The seam's real-Chrome coverage is the opt-in
     // packages/browser/browser-puppeteer/tests/real-browser.e2e.ts.
     { id: 'browser-puppeteer', config: { provision: 'off', announce: false } },
     // fs/bash cwd default to process.cwd(); the gateway injects the same

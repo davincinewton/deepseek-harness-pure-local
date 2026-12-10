@@ -1,10 +1,11 @@
 /**
  * `@deepseek-ai/dsh-browser-puppeteer`: registers a `BrowserProvider` backed by
- * `puppeteer-core` and Chrome Headless Shell with `ctx.browser`. A
- * function/namespace plugin (NOT a default-export service): it registers INTO
- * the seam's provider registry, like the web fetch provider does. First use
- * provisions the headless browser binary when `provision: 'auto'`; boot only
- * kicks the idempotent check off in the background.
+ * `puppeteer-core` with Chrome Headless Shell — or a detected system Chrome or
+ * Chromium — with `ctx.browser`. A function/namespace plugin (NOT a
+ * default-export service): it registers INTO the seam's provider registry, like
+ * the web fetch provider does. First use resolves the browser binary (cached
+ * headless shell, then system detection, then download when `provision:
+ * 'auto'`); boot only kicks the idempotent check off in the background.
  *
  * @module @deepseek-ai/dsh-browser-puppeteer
  */
@@ -23,6 +24,8 @@ export {
 } from './provider.ts'
 export type { ChromeSandboxPolicy, PuppeteerProviderOptions } from './provider.ts'
 export { DEFAULT_CACHE_DIR, findInstalledExecutable, provisionExecutable } from './provision.ts'
+export { detectSystemBrowser, isBrowserExecutable, systemBrowserCandidates } from './system-browser.ts'
+export type { SystemBrowserSearch } from './system-browser.ts'
 export { APPARMOR_FIX_FILE, classifyHostSandbox, describeSandboxDenial, probeHostSandbox, sandboxFixGuidance } from './host-sandbox.ts'
 export type { HostSandboxProbe, HostSandboxStatus, SandboxDenialCause, SandboxKnobRead } from './host-sandbox.ts'
 export { assertNavigationTargetAllowed, isBlockedAddress, validateNavigateUrl } from './policy.ts'
@@ -34,20 +37,32 @@ export const name = 'browser-puppeteer'
 export const inject = ['browser']
 
 /**
- * Plugin config. `provision: 'auto'` (default) locates a cached Chrome Headless
- * Shell or downloads it on first use; `'off'` requires `executablePath` or an
- * already-cached build and fails loud otherwise. Navigation targets default to
- * public http(s) addresses: loopback needs `allowLoopback`, and hosts whose DNS
+ * Plugin config. `provision: 'auto'` (default) resolves the browser executable
+ * on demand — a cached Chrome Headless Shell first, then a detected system
+ * Chrome or Chromium, then a download on first use; `'off'` never downloads
+ * and requires `executablePath`, a cached build, or a detected system
+ * browser, failing loud otherwise. Navigation targets default to public
+ * http(s) addresses: loopback needs `allowLoopback`, and hosts whose DNS
  * resolves to private/reserved addresses need `allowHosts`.
  */
 export interface Config {
-  /** `auto` provisions Chrome Headless Shell on demand; `off` never downloads. Validated to exactly one of the two at load. */
+  /**
+   * `auto` resolves the browser executable on demand (cached shell → system
+   * Chrome/Chromium → download); `off` never downloads. Validated to exactly
+   * one of the two at load.
+   */
   provision?: string
-  /** Exact Chrome Headless Shell build id to use/install. Empty = newest cached / current stable. */
+  /**
+   * Exact Chrome Headless Shell build id to use/install. Empty = newest
+   * cached / current stable. A pinned id skips system-browser detection.
+   */
   buildId?: string
   /** Browser cache root. Empty = `~/.cache/puppeteer`. */
   cacheDir?: string
-  /** Explicit Chrome Headless Shell executable. Empty = resolve from cache/provision. */
+  /**
+   * Explicit browser executable (desktop Chrome/Chromium or Chrome Headless
+   * Shell). Empty = resolve from cache, system detection, or provisioning.
+   */
   executablePath?: string
   /** Chrome profile directory. Empty = an ephemeral per-process one, removed on dispose. */
   userDataDir?: string
